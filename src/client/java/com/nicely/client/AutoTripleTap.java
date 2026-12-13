@@ -23,6 +23,12 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
+ * Triple Tap mit geteilter Arbeit: DU machst den ersten Schlag (Sprint-Hit), die Mod macht den Rest inkl. Luft-Hit.
+ *  Taste drücken = bereit (armed). Dein nächster Schlag auf einen Spieler startet einen Durchlauf:
+ *  Obsidian + Crystal neben den Gegner, Crystal schlagen, Luft-Hit (Mod), Flugbahn berechnen,
+ *  Obsidian in Flugrichtung, 2 weitere Crystals setzen und schlagen. Danach ist die Mod wieder nicht bereit.
+ *
+ * (Alte Beschreibung des Voll-Automatik-Ablaufs:)
  * Voll automatischer Triple Tap. Ablauf nach Tastendruck:
  *  1. Kamera springt sofort zum Gegner, du läufst + sprintest automatisch auf ihn zu
  *  2. Schon beim Anlaufen: Obsidian neben den Gegner + Crystal darauf (PRE-PLACE, wartet)
@@ -33,7 +39,7 @@ import java.util.List;
  * Vor jeder Aktion schaut die Kamera zum Ziel; die Aktion folgt 1 Tick später (Server kennt dann die Blickrichtung).
  */
 public class AutoTripleTap {
-    private enum K { APPROACH, PLAN_FIRST, PLACE_OBI, PLACE_CRYSTAL, SPRINT_HIT, HIT_CRYSTAL, AIR_HIT, PLAN_SECOND }
+    private enum K { APPROACH, PLAN_FIRST, PLACE_OBI, PLACE_CRYSTAL, SPRINT_HIT, HIT_CRYSTAL, AIR_HIT, WAIT_USER_HIT, PLAN_SECOND }
     private record Job(K kind, BlockPos pos) {}
 
     private static final ArrayDeque<Job> queue = new ArrayDeque<>();
@@ -41,6 +47,8 @@ public class AutoTripleTap {
     private static List<Job> pending = null;
 
     private static boolean running = false;
+    private static boolean armed = false;          // bereit: nächster Schlag auf einen Spieler startet einen Durchlauf
+    private static boolean prevAttackDown = false, userEdge = false;
     private static boolean holdRun = false;   // vorwärts + sprint bis zum Sprint-Hit
     private static boolean chase = false;     // in diesem Tick hinterherlaufen
     private static boolean sprintHeld = false, forwardHeld = false;
@@ -53,27 +61,37 @@ public class AutoTripleTap {
 
     // ------------------------------------------------------------ Start / Stop
 
+    /** Taste: bereit machen / abbrechen. */
     public static void toggle(Minecraft mc) {
         if (running) { stop(mc, "Auto Triple Tap abgebrochen"); return; }
+        if (armed) { armed = false; say(mc, "Auto Triple Tap: nicht bereit"); return; }
         if (mc.player == null || mc.level == null || mc.gameMode == null) return;
-
-        Player t = pickTarget(mc);
-        if (t == null) { say(mc, "Kein Gegner in der Nähe"); return; }
         if (slotOf(mc, Items.OBSIDIAN) < 0 || slotOf(mc, Items.END_CRYSTAL) < 0) {
             say(mc, "Obsidian und End Crystals in die Hotbar legen"); return;
         }
+        armed = true;
+        say(mc, "Auto Triple Tap: bereit - schlag einen Gegner, um einen Durchlauf zu starten");
+    }
+
+    private static void startRun(Minecraft mc, Player t) {
         target = t;
         queue.clear(); history.clear(); pending = null; q1 = null; failMsg = null;
-        queue.add(new Job(K.APPROACH, null));
         queue.add(new Job(K.PLAN_FIRST, null));
         wait = 0; jobTicks = 0; totalTicks = 0; lastAimTick = -1;
-        holdRun = true; chase = false;
+        holdRun = false; chase = false;
         running = true;
-        setAim(mc, t.getBoundingBox().getCenter()); // Kamera sofort zum Gegner
+        armed = false;
+    }
+
+    /** Spieler unter deinem Fadenkreuz (für deinen eigenen Schlag). */
+    private static Player crosshairPlayer(Minecraft mc) {
+        if (mc.hitResult instanceof EntityHitResult hit && hit.getType() == HitResult.Type.ENTITY
+                && hit.getEntity() instanceof Player p && p != mc.player) return p;
+        return null;
     }
 
     private static void stop(Minecraft mc, String msg) {
-        running = false; holdRun = false; chase = false;
+        running = false; holdRun = false; chase = false; armed = false;
         queue.clear(); pending = null;
         releaseKeys(mc);
         say(mc, msg);
@@ -82,6 +100,15 @@ public class AutoTripleTap {
     // ------------------------------------------------------------ Hauptschleife
 
     public static void tick(Minecraft mc) {
+        if (mc.options != null) { // steigende Flanke deiner Angriffstaste
+            boolean down = mc.options.keyAttack.isDown();
+            userEdge = down && !prevAttackDown;
+            prevAttackDown = down;
+        }
+        if (!running && armed && userEdge && mc.player != null && mc.level != null && mc.screen == null) {
+            Player t = crosshairPlayer(mc);
+            if (t != null && mc.player.distanceTo(t) <= 6.0F) { startRun(mc, t); userEdge = false; }
+        }
         if (!running) return;
         tickInner(mc);
         if (mc.options != null) {
@@ -144,6 +171,7 @@ public class AutoTripleTap {
             case APPROACH, SPRINT_HIT -> 120;
             case PLAN_FIRST -> 10;
             case PLAN_SECOND -> 10;
+            case WAIT_USER_HIT -> 80;
             default -> 30;
         };
     }
@@ -169,6 +197,7 @@ public class AutoTripleTap {
             case SPRINT_HIT: return sprintHit(mc, ready);
             case HIT_CRYSTAL: return hitCrystal(mc, j.pos(), ready);
             case AIR_HIT: return airHit(mc, ready);
+            case WAIT_USER_HIT: return waitUserHit();
             case PLAN_SECOND: return planSecond(mc);
             default: return -1;
         }
@@ -190,8 +219,7 @@ public class AutoTripleTap {
             return jobTicks >= 8 ? -1 : 0; // ein paar Ticks erneut versuchen (Gegner bewegt sich)
         }
         pending = List.of(
-                new Job(K.PLACE_OBI, q1), new Job(K.PLACE_CRYSTAL, q1),
-                new Job(K.SPRINT_HIT, null), new Job(K.HIT_CRYSTAL, q1),
+                new Job(K.PLACE_OBI, q1), new Job(K.PLACE_CRYSTAL, q1), new Job(K.HIT_CRYSTAL, q1),
                 new Job(K.AIR_HIT, null), new Job(K.PLAN_SECOND, null));
         return 1;
     }
@@ -273,6 +301,13 @@ public class AutoTripleTap {
         return 0;
     }
 
+    /** Wartet auf DEINEN Luft-Hit (Kamera zeigt dabei auf den Gegner). Nach 2 s geht es auch ohne weiter. */
+    private static int waitUserHit() {
+        if (userEdge) return 1;
+        if (jobTicks >= 40) return 1;
+        return 0;
+    }
+
     /** Misst 2 Ticks lang die Geschwindigkeit, berechnet die Landestelle und plant die letzten 2 Crystals. */
     private static int planSecond(Minecraft mc) {
         if (jobTicks < 2) return 0;
@@ -303,6 +338,7 @@ public class AutoTripleTap {
             case APPROACH:
             case SPRINT_HIT:
             case AIR_HIT:
+            case WAIT_USER_HIT:
                 return target.getBoundingBox().getCenter();
             case PLACE_OBI: {
                 BlockPos f = j.pos().below();

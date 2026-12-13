@@ -63,7 +63,7 @@ public class ConfigScreen extends Screen {
         super.render(g, mouseX, mouseY, delta);
         int cx = this.width / 2, top = this.height / 2 - 111;
         g.drawCenteredString(this.font, Component.literal("§l§aCrystalPop"), cx, top + 10, 0xFFFFFFFF);
-        g.drawCenteredString(this.font, Component.literal("§7Gegner anvisieren, Taste drücken (läuft + sprintet selbst)"), cx, top + 24, 0xFFFFFFFF);
+        g.drawCenteredString(this.font, Component.literal("§7Taste = bereit, dann dein erster Schlag, Rest macht die Mod"), cx, top + 24, 0xFFFFFFFF);
         g.drawCenteredString(this.font, Component.literal("§8Nur nutzen, wo es erlaubt ist"), cx, top + 222 - 16, 0xFFFFFFFF);
     }
 
