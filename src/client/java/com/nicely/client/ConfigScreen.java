@@ -38,7 +38,7 @@ public class ConfigScreen extends Screen {
         Button b4 = Button.builder(onOff("Auto Triple Tap", Config.tripleEnabled), b -> {
             Config.tripleEnabled = !Config.tripleEnabled; b.setMessage(onOff("Auto Triple Tap", Config.tripleEnabled)); }).bounds(x, y + gap * 3, w, 20).build();
         Button b5 = Button.builder(Component.literal("Schlag-Verzögerung: " + Config.hitDelay + " Tick(s)"), b -> {
-            Config.hitDelay = Config.hitDelay % 4 + 1; b.setMessage(Component.literal("Schlag-Verzögerung: " + Config.hitDelay + " Tick(s)")); })
+            Config.hitDelay = (Config.hitDelay + 1) % 5; b.setMessage(Component.literal("Schlag-Verzögerung: " + Config.hitDelay + " Tick(s)")); })
             .bounds(x, y + gap * 4, w, 20).build();
         Button keyBtn = Button.builder(keyLabel(), b -> {
             Config.save();
@@ -63,7 +63,7 @@ public class ConfigScreen extends Screen {
         super.render(g, mouseX, mouseY, delta);
         int cx = this.width / 2, top = this.height / 2 - 111;
         g.drawCenteredString(this.font, Component.literal("§l§aCrystalPop"), cx, top + 10, 0xFFFFFFFF);
-        g.drawCenteredString(this.font, Component.literal("§7W halten, Gegner anvisieren, Taste drücken"), cx, top + 24, 0xFFFFFFFF);
+        g.drawCenteredString(this.font, Component.literal("§7Gegner anvisieren, Taste drücken (läuft + sprintet selbst)"), cx, top + 24, 0xFFFFFFFF);
         g.drawCenteredString(this.font, Component.literal("§8Nur nutzen, wo es erlaubt ist"), cx, top + 222 - 16, 0xFFFFFFFF);
     }
 

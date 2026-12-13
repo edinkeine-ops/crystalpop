@@ -13,7 +13,7 @@ public class Config {
     public static boolean popInChat = false;     // Anzeige zusätzlich im Chat
     public static boolean autoHit = false;       // Crystal automatisch schlagen
     public static boolean tripleEnabled = false; // Auto-Triple-Tap-Taste aktiv
-    public static int hitDelay = 1;              // Ticks zwischen Setzen und Schlagen (1-4)
+    public static int hitDelay = 0;              // Ticks zwischen Setzen und Schlagen (0-4)
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static Path file() {
@@ -22,7 +22,7 @@ public class Config {
 
     private static class Data {
         boolean popDisplay = true, popInChat = false, autoHit = false, tripleEnabled = false;
-        int hitDelay = 1;
+        int hitDelay = 0;
     }
 
     public static void load() {
@@ -31,7 +31,7 @@ public class Config {
                 Data d = GSON.fromJson(Files.readString(file()), Data.class);
                 if (d != null) {
                     popDisplay = d.popDisplay; popInChat = d.popInChat; autoHit = d.autoHit;
-                    tripleEnabled = d.tripleEnabled; hitDelay = Math.max(1, Math.min(4, d.hitDelay));
+                    tripleEnabled = d.tripleEnabled; hitDelay = Math.max(0, Math.min(4, d.hitDelay));
                 }
             }
         } catch (Exception ignored) { }
