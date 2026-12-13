@@ -2,8 +2,8 @@
 	"schemaVersion": 1,
 	"id": "dtabshower",
 	"version": "${version}",
-	"name": "dtabshower",
-	"description": "This is an example description! Tell everyone what your mod is about!",
+	"name": "CrystalPop",
+	"description": "Zeigt Single/Double/Triple Tap bei Crystal-Totem-Pops an, mit Auto-Hit und Auto Triple Tap.",
 	"authors": [
 		"Me!"
 	],
@@ -20,6 +20,9 @@
 		],
 		"client": [
 			"com.nicely.client.DtabshowerClient"
+		],
+		"modmenu": [
+			"com.nicely.client.DtabshowerModMenu"
 		]
 	},
 	"mixins": [
@@ -34,5 +37,8 @@
 		"minecraft": "~1.21.11",
 		"java": ">=21",
 		"fabric-api": "*"
+	},
+	"suggests": {
+		"modmenu": "*"
 	}
 }
