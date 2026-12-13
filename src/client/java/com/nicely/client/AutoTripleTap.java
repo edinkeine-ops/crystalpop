@@ -53,7 +53,11 @@ public class AutoTripleTap {
     private static boolean chase = false;     // in diesem Tick hinterherlaufen
     private static boolean sprintHeld = false, forwardHeld = false;
     private static Player target;
-    private static BlockPos q1;
+    private static BlockPos q1, q2;
+    private static Vec3 q2Land;
+    private static Direction q2Dir;
+    /** Platzhalter: der Job meint 'das aktuelle q1 / q2' (kann sich noch ändern, falls der Platz belegt ist). */
+    private static final BlockPos Q1_MARK = new BlockPos(0, -1000, 0), Q2_MARK = new BlockPos(0, -1001, 0);
     private static String failMsg = null;
     private static int wait, jobTicks, totalTicks, lastAimTick = -1;
 
@@ -75,7 +79,7 @@ public class AutoTripleTap {
 
     private static void startRun(Minecraft mc, Player t) {
         target = t;
-        queue.clear(); history.clear(); pending = null; q1 = null; failMsg = null;
+        queue.clear(); history.clear(); pending = null; q1 = null; q2 = null; failMsg = null;
         queue.add(new Job(K.PLAN_FIRST, null));
         wait = 0; jobTicks = 0; totalTicks = 0; lastAimTick = -1;
         holdRun = false; chase = false;
@@ -188,14 +192,21 @@ public class AutoTripleTap {
         };
     }
 
+    private static BlockPos cell(Job j) {
+        BlockPos p = j.pos();
+        if (p == Q1_MARK) return q1;
+        if (p == Q2_MARK) return q2;
+        return p;
+    }
+
     private static int run(Minecraft mc, Job j, boolean ready) {
         switch (j.kind()) {
             case APPROACH: return approach(mc);
             case PLAN_FIRST: return planFirst(mc);
-            case PLACE_OBI: return placeObi(mc, j.pos(), ready);
-            case PLACE_CRYSTAL: return placeCrystal(mc, j.pos(), ready) ? 1 : 0;
+            case PLACE_OBI: return placeObi(mc, j, ready);
+            case PLACE_CRYSTAL: return placeCrystal(mc, cell(j), ready) ? 1 : 0;
             case SPRINT_HIT: return sprintHit(mc, ready);
-            case HIT_CRYSTAL: return hitCrystal(mc, j.pos(), ready);
+            case HIT_CRYSTAL: return hitCrystal(mc, cell(j), ready);
             case AIR_HIT: return airHit(mc, ready);
             case WAIT_USER_HIT: return waitUserHit();
             case PLAN_SECOND: return planSecond(mc);
@@ -219,17 +230,37 @@ public class AutoTripleTap {
             return jobTicks >= 8 ? -1 : 0; // ein paar Ticks erneut versuchen (Gegner bewegt sich)
         }
         pending = List.of(
-                new Job(K.PLACE_OBI, q1), new Job(K.PLACE_CRYSTAL, q1), new Job(K.HIT_CRYSTAL, q1),
+                new Job(K.PLACE_OBI, Q1_MARK), new Job(K.PLACE_CRYSTAL, Q1_MARK), new Job(K.HIT_CRYSTAL, Q1_MARK),
                 new Job(K.AIR_HIT, null), new Job(K.PLAN_SECOND, null));
         return 1;
     }
 
-    private static int placeObi(Minecraft mc, BlockPos q, boolean ready) {
+    private static int placeObi(Minecraft mc, Job j, boolean ready) {
+        BlockPos q = cell(j);
+        if (q == null) return -1;
         if (validBase(mc, q)) return 1;
         if (!ready) return 0;
+        // Direkt vor dem Setzen prüfen: steht jemand (du oder der Gegner) inzwischen im Weg? Dann neuen Platz suchen.
+        if (!cellFree(mc, q)) {
+            BlockPos n = (j.pos() == Q2_MARK)
+                    ? pickCell(mc, q2Land, prefs(q2Dir), q1)
+                    : pickCell(mc, target.position(), prefs(nearestHorizontal(mc.player.getX() - target.getX(), mc.player.getZ() - target.getZ())), null);
+            if (n != null && !n.equals(q)) { if (j.pos() == Q2_MARK) q2 = n; else q1 = n; }
+            return 0;
+        }
         if (jobTicks % 3 != 0) return 0;
         if (!placeObsidianRaw(mc, q)) { failMsg = "Kein Obsidian in der Hotbar"; return -1; }
         return validBase(mc, q) ? 1 : 0;
+    }
+
+    /** Ist die Obsidian-Zelle + die 2 Blöcke darüber (Crystal) frei von Entities (du, Gegner, ...)? */
+    private static boolean cellFree(Minecraft mc, BlockPos q) {
+        if (!mc.level.isEmptyBlock(q) || !mc.level.isEmptyBlock(q.above()) || !mc.level.isEmptyBlock(q.above(2))) return false;
+        AABB column = new AABB(q.getX(), q.getY(), q.getZ(), q.getX() + 1.0, q.getY() + 3.0, q.getZ() + 1.0);
+        if (!mc.level.getEntities((Entity) null, column).isEmpty()) return false;
+        // Sicherheitsabstand zu dir (damit du nicht in den Block hineinläufst)
+        return !(Math.abs(q.getX() + 0.5 - mc.player.getX()) < 1.2 && Math.abs(q.getZ() + 0.5 - mc.player.getZ()) < 1.2
+                && mc.player.getY() < q.getY() + 3.0 && mc.player.getY() + 1.8 > q.getY());
     }
 
     private static boolean placeCrystal(Minecraft mc, BlockPos base, boolean ready) {
@@ -317,16 +348,18 @@ public class AutoTripleTap {
                 : nearestHorizontal(v.x, v.z);
 
         Vec3 land = predictLanding(mc, target.position(), v);
-        BlockPos q2 = pickCell(mc, land, prefs(dirV), q1);
+        q2Land = land; q2Dir = dirV;
+        q2 = pickCell(mc, land, prefs(dirV), q1);
 
-        if (q2 != null) { // Obsidian in Flugrichtung, beide Crystals setzen, dann beide schlagen
+        if (q2 != null) { // Obsidian in Flugrichtung, dann 2 Crystals nacheinander auf DIESES Obsidian
             pending = List.of(
-                    new Job(K.PLACE_OBI, q2), new Job(K.PLACE_CRYSTAL, q2), new Job(K.PLACE_CRYSTAL, q1),
-                    new Job(K.HIT_CRYSTAL, q2), new Job(K.HIT_CRYSTAL, q1));
+                    new Job(K.PLACE_OBI, Q2_MARK),
+                    new Job(K.PLACE_CRYSTAL, Q2_MARK), new Job(K.HIT_CRYSTAL, Q2_MARK),
+                    new Job(K.PLACE_CRYSTAL, Q2_MARK), new Job(K.HIT_CRYSTAL, Q2_MARK));
         } else {          // kein Platz in Flugrichtung -> beide Crystals nacheinander auf den ersten Block
             pending = List.of(
-                    new Job(K.PLACE_CRYSTAL, q1), new Job(K.HIT_CRYSTAL, q1),
-                    new Job(K.PLACE_CRYSTAL, q1), new Job(K.HIT_CRYSTAL, q1));
+                    new Job(K.PLACE_CRYSTAL, Q1_MARK), new Job(K.HIT_CRYSTAL, Q1_MARK),
+                    new Job(K.PLACE_CRYSTAL, Q1_MARK), new Job(K.HIT_CRYSTAL, Q1_MARK));
         }
         return 1;
     }
@@ -341,15 +374,15 @@ public class AutoTripleTap {
             case WAIT_USER_HIT:
                 return target.getBoundingBox().getCenter();
             case PLACE_OBI: {
-                BlockPos f = j.pos().below();
+                BlockPos f = cell(j).below();
                 return new Vec3(f.getX() + 0.5, f.getY() + 1.0, f.getZ() + 0.5);
             }
             case PLACE_CRYSTAL:
-                return new Vec3(j.pos().getX() + 0.5, j.pos().getY() + 1.0, j.pos().getZ() + 0.5);
+                return new Vec3(cell(j).getX() + 0.5, cell(j).getY() + 1.0, cell(j).getZ() + 0.5);
             case HIT_CRYSTAL: {
-                List<EndCrystal> list = crystalsAt(mc, j.pos());
+                List<EndCrystal> list = crystalsAt(mc, cell(j));
                 if (!list.isEmpty()) return list.get(0).getBoundingBox().getCenter();
-                return new Vec3(j.pos().getX() + 0.5, j.pos().getY() + 2.0, j.pos().getZ() + 0.5);
+                return new Vec3(cell(j).getX() + 0.5, cell(j).getY() + 2.0, cell(j).getZ() + 0.5);
             }
             default:
                 return null;
@@ -431,6 +464,7 @@ public class AutoTripleTap {
                 if (!mc.level.isEmptyBlock(q) || !mc.level.isEmptyBlock(q.above()) || !mc.level.isEmptyBlock(q.above(2))) continue;
                 AABB column = new AABB(q.getX(), q.getY(), q.getZ(), q.getX() + 1.0, q.getY() + 3.0, q.getZ() + 1.0);
                 if (!mc.level.getEntities((Entity) null, column).isEmpty()) continue;
+                if (!cellFree(mc, q)) continue; // inkl. Sicherheitsabstand zu dir
                 if (eye.distanceTo(Vec3.atCenterOf(q)) > 4.2) continue;
                 if (eye.distanceTo(new Vec3(q.getX() + 0.5, q.getY() + 2.0, q.getZ() + 0.5)) > 4.2) continue;
                 return q;
