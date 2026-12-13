@@ -60,6 +60,9 @@ public class AutoTripleTap {
     private static final BlockPos Q1_MARK = new BlockPos(0, -1000, 0), Q2_MARK = new BlockPos(0, -1001, 0);
     private static String failMsg = null;
     private static int wait, jobTicks, totalTicks, lastAimTick = -1;
+    /** Nach einem Schaden ist der Gegner ~10 Ticks fast unverwundbar -> Crystals brauchen Mindestabstand, sonst poppt kein Totem. */
+    private static final int CRYSTAL_GAP = 11;
+    private static int lastDetonation = -999;
 
     public static boolean isRunning() { return running; }
 
@@ -79,7 +82,7 @@ public class AutoTripleTap {
 
     private static void startRun(Minecraft mc, Player t) {
         target = t;
-        queue.clear(); history.clear(); pending = null; q1 = null; q2 = null; failMsg = null;
+        queue.clear(); history.clear(); pending = null; q1 = null; q2 = null; failMsg = null; lastDetonation = -999;
         queue.add(new Job(K.PLAN_FIRST, null));
         wait = 0; jobTicks = 0; totalTicks = 0; lastAimTick = -1;
         holdRun = false; chase = false;
@@ -312,8 +315,10 @@ public class AutoTripleTap {
         EndCrystal c = list.get(0);
         if (mc.player.getEyePosition().distanceTo(c.getBoundingBox().getCenter()) > 4.0) { chase = true; return 0; }
         if (!ready) return 0;
+        if (totalTicks - lastDetonation < CRYSTAL_GAP) return 0; // warten, damit das nächste Totem wirklich poppt
         mc.gameMode.attack(mc.player, c);
         mc.player.swing(InteractionHand.MAIN_HAND);
+        lastDetonation = totalTicks;
         return 1;
     }
 
@@ -349,7 +354,10 @@ public class AutoTripleTap {
 
         Vec3 land = predictLanding(mc, target.position(), v);
         q2Land = land; q2Dir = dirV;
-        q2 = pickCell(mc, land, prefs(dirV), q1);
+        q2 = pickCell(mc, land, prefs(dirV), q1);                              // 1. Landestelle
+        if (q2 == null) q2 = pickCell(mc, target.position(), prefs(dirV), q1); // 2. neben dem Gegner jetzt
+        if (q2 == null) q2 = pickCell(mc, Vec3.atCenterOf(q1), prefs(dirV), q1); // 3. neben dem ersten Obsidian
+        if (q2 == null) say(mc, "Kein Platz fuer das zweite Obsidian - nutze das erste");
 
         if (q2 != null) { // Obsidian in Flugrichtung, dann 2 Crystals nacheinander auf DIESES Obsidian
             pending = List.of(
