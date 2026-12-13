@@ -6,7 +6,7 @@ import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.HitResult;
 
-/** Schlägt automatisch einen End Crystal, sobald das Fadenkreuz darauf zeigt. */
+/** Schlägt automatisch den End Crystal, auf den das Fadenkreuz zeigt. */
 public class AutoHit {
     public static void tick(Minecraft mc) {
         if (mc.player == null || mc.gameMode == null || mc.screen != null) return;

@@ -1,5 +1,6 @@
 package com.nicely.client;
 
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.Entity;
@@ -8,23 +9,31 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.*;
 
+/**
+ * Zählt Totem-Pops durch End Crystals.
+ * Fix: Das Pop-Paket kommt oft VOR dem "Crystal entfernt"-Paket. Deshalb wird der Pop
+ * erst als "wartend" gemerkt und ein paar Ticks später gegen verschwundene Crystals geprüft.
+ */
 public class PopTracker {
-    private static final int CRYSTAL_MATCH_TICKS = 3;   // Crystal muss so kurz vor dem Pop verschwunden sein
-    private static final double CRYSTAL_MATCH_DIST = 12; // und in dieser Nähe
-    private static final int RESET_TICKS = 100;          // Pop-Zähler wird nach 5 s zurückgesetzt
+    private static final int MATCH_TICKS = 4;        // erlaubter Zeitabstand Crystal <-> Pop
+    private static final double MATCH_DIST = 12;     // erlaubter Abstand
+    private static final int RESET_TICKS = 100;      // Zähler-Reset nach 5 s
 
     private static long tick = 0;
     private static final Map<Integer, Vec3> knownCrystals = new HashMap<>();
-    private static final List<long[]> removedTicks = new ArrayList<>();
-    private static final List<Vec3> removedPos = new ArrayList<>();
+
+    private record Removed(long tick, Vec3 pos) {}
+    private static final List<Removed> removed = new ArrayList<>();
+
+    private record Pending(UUID id, String name, Vec3 pos, long tick) {}
+    private static final List<Pending> pending = new ArrayList<>();
 
     private record Count(int pops, long lastTick) {}
     private static final Map<UUID, Count> counts = new HashMap<>();
 
-    /** Jeden Tick: verschwundene End Crystals merken (= explodiert). */
     public static void tick(Minecraft mc) {
         tick++;
-        if (mc.level == null) { knownCrystals.clear(); return; }
+        if (mc.level == null) { knownCrystals.clear(); pending.clear(); return; }
 
         Set<Integer> now = new HashSet<>();
         for (Entity e : mc.level.entitiesForRendering()) {
@@ -37,26 +46,41 @@ public class PopTracker {
         while (it.hasNext()) {
             var en = it.next();
             if (!now.contains(en.getKey())) {
-                removedTicks.add(new long[]{tick});
-                removedPos.add(en.getValue());
+                removed.add(new Removed(tick, en.getValue()));
                 it.remove();
             }
         }
-        // alte Einträge entfernen
-        while (!removedTicks.isEmpty() && tick - removedTicks.get(0)[0] > 10) {
-            removedTicks.remove(0);
-            removedPos.remove(0);
+        removed.removeIf(r -> tick - r.tick() > 20);
+
+        Iterator<Pending> pit = pending.iterator();
+        while (pit.hasNext()) {
+            Pending p = pit.next();
+            if (crystalNear(p)) {
+                register(mc, p);
+                pit.remove();
+            } else if (tick - p.tick() > MATCH_TICKS) {
+                pit.remove(); // war kein Crystal-Pop
+            }
         }
     }
 
-    /** Wird vom Mixin bei Entity-Status 35 (Totem-Pop) aufgerufen. */
+    /** Vom Mixin bei Entity-Status 35 (Totem-Pop). */
     public static void onPop(Entity entity) {
-        Minecraft mc = Minecraft.getInstance();
-        if (!nearRecentCrystal(entity.position())) return; // nur Crystal-Pops zählen
+        pending.add(new Pending(entity.getUUID(), entity.getName().getString(), entity.position(), tick));
+    }
 
-        Count old = counts.get(entity.getUUID());
+    private static boolean crystalNear(Pending p) {
+        for (Removed r : removed) {
+            if (Math.abs(r.tick() - p.tick()) <= MATCH_TICKS && r.pos().distanceTo(p.pos()) <= MATCH_DIST) return true;
+        }
+        return false;
+    }
+
+    private static void register(Minecraft mc, Pending p) {
+        Count old = counts.get(p.id());
         int pops = (old != null && tick - old.lastTick() <= RESET_TICKS) ? old.pops() + 1 : 1;
-        counts.put(entity.getUUID(), new Count(pops, tick));
+        counts.put(p.id(), new Count(pops, tick));
+        if (!Config.popDisplay) return;
 
         String label = switch (pops) {
             case 1 -> "Single Tap";
@@ -64,14 +88,9 @@ public class PopTracker {
             case 3 -> "Triple Tap";
             default -> pops + "x Tap";
         };
-        mc.gui.setOverlayMessage(Component.literal(entity.getName().getString() + ": " + label), false);
-    }
-
-    private static boolean nearRecentCrystal(Vec3 pos) {
-        for (int i = 0; i < removedPos.size(); i++) {
-            if (tick - removedTicks.get(i)[0] <= CRYSTAL_MATCH_TICKS
-                    && removedPos.get(i).distanceTo(pos) <= CRYSTAL_MATCH_DIST) return true;
-        }
-        return false;
+        Component msg = Component.literal(p.name() + ": ").withStyle(ChatFormatting.WHITE)
+                .append(Component.literal(label).withStyle(pops >= 3 ? ChatFormatting.RED : pops == 2 ? ChatFormatting.GOLD : ChatFormatting.GREEN));
+        mc.gui.setOverlayMessage(msg, false);
+        if (Config.popInChat && mc.player != null) mc.player.displayClientMessage(msg, false);
     }
 }
