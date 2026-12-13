@@ -15,6 +15,8 @@ public class DtabshowerClient implements ClientModInitializer {
     private static KeyMapping tripleKey;
     private static KeyMapping menuKey;
 
+    public static KeyMapping tripleKey() { return tripleKey; }
+
     @Override
     public void onInitializeClient() {
         Config.load();
