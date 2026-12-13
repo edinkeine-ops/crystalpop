@@ -23,17 +23,17 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Voll automatischer Triple Tap (Taste drücken, Gegner im Blick / in der Nähe):
- *  0. Vor JEDER Aktion dreht sich die Kamera zum Ziel (der Server bekommt die Blickrichtung 1 Tick vorher)
- *  1. Sprint-Hit mit der Faust (läuft automatisch auf den Gegner zu und sprintet)
- *  2. Obsidian neben den Gegner setzen, Crystal drauf, Crystal schlagen
- *  3. Gegner in der Luft schlagen (Faust)
- *  4. Flugbahn berechnen, 1 Obsidian in Flugrichtung setzen
- *  5. noch 2 Crystals setzen und schlagen
- * Voraussetzung: Obsidian + End Crystals in der Hotbar, am besten ein leerer Hotbar-Slot (Faust).
+ * Voll automatischer Triple Tap. Ablauf nach Tastendruck:
+ *  1. Kamera springt sofort zum Gegner, du läufst + sprintest automatisch auf ihn zu
+ *  2. Schon beim Anlaufen: Obsidian neben den Gegner + Crystal darauf (PRE-PLACE, wartet)
+ *  3. Sprint-Hit mit der Faust
+ *  4. Crystal sofort schlagen
+ *  5. Gegner in der Luft schlagen
+ *  6. Flugbahn berechnen, Obsidian in Flugrichtung, 2 weitere Crystals setzen und schlagen
+ * Vor jeder Aktion schaut die Kamera zum Ziel; die Aktion folgt 1 Tick später (Server kennt dann die Blickrichtung).
  */
 public class AutoTripleTap {
-    private enum K { SPRINT_HIT, PLAN_FIRST, PLACE_OBI, PLACE_CRYSTAL, HIT_CRYSTAL, AIR_HIT, PLAN_SECOND }
+    private enum K { APPROACH, PLAN_FIRST, PLACE_OBI, PLACE_CRYSTAL, SPRINT_HIT, HIT_CRYSTAL, AIR_HIT, PLAN_SECOND }
     private record Job(K kind, BlockPos pos) {}
 
     private static final ArrayDeque<Job> queue = new ArrayDeque<>();
@@ -41,12 +41,13 @@ public class AutoTripleTap {
     private static List<Job> pending = null;
 
     private static boolean running = false;
-    private static boolean sprintHeld = false;
-    private static boolean forwardHeld = false;
-    private static int lastAimTick = -1;
+    private static boolean holdRun = false;   // vorwärts + sprint bis zum Sprint-Hit
+    private static boolean chase = false;     // in diesem Tick hinterherlaufen
+    private static boolean sprintHeld = false, forwardHeld = false;
     private static Player target;
     private static BlockPos q1;
-    private static int wait, jobTicks, totalTicks;
+    private static String failMsg = null;
+    private static int wait, jobTicks, totalTicks, lastAimTick = -1;
 
     public static boolean isRunning() { return running; }
 
@@ -62,18 +63,18 @@ public class AutoTripleTap {
             say(mc, "Obsidian und End Crystals in die Hotbar legen"); return;
         }
         target = t;
-        queue.clear(); history.clear(); pending = null; q1 = null;
-        queue.add(new Job(K.SPRINT_HIT, null));
+        queue.clear(); history.clear(); pending = null; q1 = null; failMsg = null;
+        queue.add(new Job(K.APPROACH, null));
         queue.add(new Job(K.PLAN_FIRST, null));
         wait = 0; jobTicks = 0; totalTicks = 0; lastAimTick = -1;
+        holdRun = true; chase = false;
         running = true;
-        say(mc, "Auto Triple Tap gegen " + t.getName().getString());
+        setAim(mc, t.getBoundingBox().getCenter()); // Kamera sofort zum Gegner
     }
 
     private static void stop(Minecraft mc, String msg) {
-        running = false;
-        queue.clear();
-        pending = null;
+        running = false; holdRun = false; chase = false;
+        queue.clear(); pending = null;
         releaseKeys(mc);
         say(mc, msg);
     }
@@ -82,34 +83,43 @@ public class AutoTripleTap {
 
     public static void tick(Minecraft mc) {
         if (!running) return;
+        tickInner(mc);
+        if (mc.options != null) {
+            if (running && (holdRun || chase)) { // Laufen + Sprinten aufrechterhalten
+                mc.options.keyUp.setDown(true);
+                mc.options.keySprint.setDown(true);
+                forwardHeld = true; sprintHeld = true;
+            } else {
+                releaseKeys(mc);
+            }
+        }
+    }
+
+    private static void tickInner(Minecraft mc) {
+        chase = false;
         if (mc.player == null || mc.level == null || mc.gameMode == null || mc.screen != null) {
-            running = false; queue.clear(); releaseKeys(mc); return;
+            running = false; holdRun = false; queue.clear(); return;
         }
         totalTicks++;
         if (target == null || target.isRemoved() || !target.isAlive()) { stop(mc, "Gegner nicht mehr da"); return; }
-        if (totalTicks > 300) { stop(mc, "Zeitüberschreitung"); return; }
+        if (totalTicks > 300) { stop(mc, "Zeitüberschreitung (gesamt)"); return; }
 
         history.add(target.position());
         if (history.size() > 8) history.remove(0);
 
-        // Mehrere "Planungs"-Schritte (ohne Aktion) dürfen im selben Tick laufen -> schneller
         for (int guard = 0; guard < 4; guard++) {
             Job j = queue.peek();
             if (j == null) { stop(mc, "Triple Tap fertig"); return; }
 
             if (wait > 0) { wait--; Vec3 pre = aimPoint(mc, j); if (pre != null) setAim(mc, pre); return; }
 
-            // Erst zum Ziel schauen. Aktion erst, wenn die Blickrichtung schon 1 Tick beim Server ist.
             Vec3 ap = aimPoint(mc, j);
-            if (ap != null && !aimAndReady(mc, ap)) {
-                if (++jobTicks > timeout(j.kind())) stop(mc, "Zeitüberschreitung bei Schritt " + j.kind());
-                return;
-            }
+            boolean ready = (ap == null) || aimAndReady(mc, ap);
 
-            int r = run(mc, j);
-            if (r < 0) { stop(mc, "Abgebrochen bei Schritt " + j.kind()); return; }
+            int r = run(mc, j, ready);
+            if (r < 0) { stop(mc, failMsg != null ? failMsg : "Abgebrochen bei Schritt " + j.kind()); return; }
             if (r == 0) {
-                if (++jobTicks > timeout(j.kind())) stop(mc, "Zeitüberschreitung bei Schritt " + j.kind());
+                if (++jobTicks > timeout(j.kind())) stop(mc, timeoutMsg(j.kind()));
                 return;
             }
 
@@ -119,33 +129,46 @@ public class AutoTripleTap {
                 pending = null;
             }
             jobTicks = 0;
-            wait = (j.kind() == K.PLACE_CRYSTAL) ? Config.hitDelay : 0;
 
-            // Schon für den nächsten Schritt vordrehen (spart einen Tick)
             Job nxt = queue.peek();
-            if (nxt != null) { Vec3 np = aimPoint(mc, nxt); if (np != null) setAim(mc, np); }
+            wait = (j.kind() == K.PLACE_CRYSTAL && nxt != null && nxt.kind() == K.HIT_CRYSTAL) ? Config.hitDelay : 0;
+            if (nxt != null) { Vec3 np = aimPoint(mc, nxt); if (np != null) setAim(mc, np); } // schon vordrehen
 
-            if (aimPoint(mc, j) != null) return; // Aktion war's -> nächster Tick
+            boolean planningStep = (ap == null) || j.kind() == K.APPROACH;
+            if (!planningStep) return; // Aktion war's -> nächster Tick
         }
     }
 
     private static int timeout(K k) {
         return switch (k) {
-            case SPRINT_HIT -> 120;
-            case PLAN_FIRST -> 5;
+            case APPROACH, SPRINT_HIT -> 120;
+            case PLAN_FIRST -> 10;
             case PLAN_SECOND -> 10;
-            default -> 25;
+            default -> 30;
         };
     }
 
-    private static int run(Minecraft mc, Job j) {
+    private static String timeoutMsg(K k) {
+        return switch (k) {
+            case HIT_CRYSTAL -> "Crystal wurde nicht gesetzt (Platz blockiert, Server lehnt ab oder zu weit weg)";
+            case PLACE_OBI -> "Obsidian konnte nicht gesetzt werden";
+            case PLACE_CRYSTAL -> "Crystal konnte nicht gesetzt werden";
+            case APPROACH -> "Gegner nicht erreicht";
+            case SPRINT_HIT -> "Sprint-Hit nicht möglich (zu weit weg?)";
+            case AIR_HIT -> "Gegner in der Luft nicht erreicht";
+            default -> "Zeitüberschreitung bei Schritt " + k;
+        };
+    }
+
+    private static int run(Minecraft mc, Job j, boolean ready) {
         switch (j.kind()) {
-            case SPRINT_HIT: return sprintHit(mc);
+            case APPROACH: return approach(mc);
             case PLAN_FIRST: return planFirst(mc);
-            case PLACE_OBI: return placeObi(mc, j.pos());
-            case PLACE_CRYSTAL: return placeCrystal(mc, j.pos()) ? 1 : 0;
-            case HIT_CRYSTAL: return hitCrystal(mc, j.pos()) ? 1 : 0;
-            case AIR_HIT: return airHit(mc);
+            case PLACE_OBI: return placeObi(mc, j.pos(), ready);
+            case PLACE_CRYSTAL: return placeCrystal(mc, j.pos(), ready) ? 1 : 0;
+            case SPRINT_HIT: return sprintHit(mc, ready);
+            case HIT_CRYSTAL: return hitCrystal(mc, j.pos(), ready);
+            case AIR_HIT: return airHit(mc, ready);
             case PLAN_SECOND: return planSecond(mc);
             default: return -1;
         }
@@ -153,45 +176,51 @@ public class AutoTripleTap {
 
     // ------------------------------------------------------------ Schritte
 
-    /** Sprint-Hit: läuft automatisch auf den Gegner zu (Vorwärts + Sprint gedrückt) und schlägt mit der Faust zu. */
-    private static int sprintHit(Minecraft mc) {
-        mc.options.keyUp.setDown(true);
-        mc.options.keySprint.setDown(true);
-        forwardHeld = true; sprintHeld = true;
-        if (mc.player.distanceTo(target) > 3.4) return 0;
-        if (!mc.player.isSprinting() && jobTicks < 40) return 0; // bis zu 2 s auf echten Sprint warten
-        selectFist(mc);
-        mc.gameMode.attack(mc.player, target);
-        mc.player.swing(InteractionHand.MAIN_HAND);
-        releaseKeys(mc);
-        return 1;
+    /** Auf den Gegner zulaufen (Kamera schaut ihn an), bis Obsidian/Crystal neben ihm erreichbar sind. */
+    private static int approach(Minecraft mc) {
+        double d = mc.player.getEyePosition().distanceTo(target.getBoundingBox().getCenter());
+        return d <= 4.2 ? 1 : 0;
     }
 
     private static int planFirst(Minecraft mc) {
         Direction toPlayer = nearestHorizontal(mc.player.getX() - target.getX(), mc.player.getZ() - target.getZ());
         q1 = pickCell(mc, target.position(), prefs(toPlayer), null);
-        if (q1 == null) { say(mc, "Kein Platz für Obsidian/Crystal neben dem Gegner"); return -1; }
+        if (q1 == null) {
+            failMsg = "Kein freier Platz neben dem Gegner für Obsidian + Crystal";
+            return jobTicks >= 8 ? -1 : 0; // ein paar Ticks erneut versuchen (Gegner bewegt sich)
+        }
         pending = List.of(
-                new Job(K.PLACE_OBI, q1), new Job(K.PLACE_CRYSTAL, q1), new Job(K.HIT_CRYSTAL, q1),
+                new Job(K.PLACE_OBI, q1), new Job(K.PLACE_CRYSTAL, q1),
+                new Job(K.SPRINT_HIT, null), new Job(K.HIT_CRYSTAL, q1),
                 new Job(K.AIR_HIT, null), new Job(K.PLAN_SECOND, null));
         return 1;
     }
 
-    private static int placeObi(Minecraft mc, BlockPos q) {
+    private static int placeObi(Minecraft mc, BlockPos q, boolean ready) {
         if (validBase(mc, q)) return 1;
-        if (jobTicks % 6 == 0) { // alle 6 Ticks erneut versuchen, falls der Server es nicht angenommen hat
-            if (!select(mc, Items.OBSIDIAN)) return -1;
-            BlockPos floor = q.below();
-            Vec3 v = new Vec3(floor.getX() + 0.5, floor.getY() + 1.0, floor.getZ() + 0.5);
-            mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, new BlockHitResult(v, Direction.UP, floor, false));
-            mc.player.swing(InteractionHand.MAIN_HAND);
-        }
-        return 0;
+        if (!ready) return 0;
+        if (jobTicks % 3 != 0) return 0;
+        if (!placeObsidianRaw(mc, q)) { failMsg = "Kein Obsidian in der Hotbar"; return -1; }
+        return validBase(mc, q) ? 1 : 0;
     }
 
-    private static boolean placeCrystal(Minecraft mc, BlockPos base) {
+    private static boolean placeCrystal(Minecraft mc, BlockPos base, boolean ready) {
+        if (!ready) return false;
         if (!crystalsAt(mc, base).isEmpty()) return false; // altes Crystal noch da
         if (!validBase(mc, base) || !mc.level.isEmptyBlock(base.above())) return false;
+        return placeCrystalRaw(mc, base);
+    }
+
+    private static boolean placeObsidianRaw(Minecraft mc, BlockPos q) {
+        if (!select(mc, Items.OBSIDIAN)) return false;
+        BlockPos floor = q.below();
+        Vec3 v = new Vec3(floor.getX() + 0.5, floor.getY() + 1.0, floor.getZ() + 0.5);
+        mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, new BlockHitResult(v, Direction.UP, floor, false));
+        mc.player.swing(InteractionHand.MAIN_HAND);
+        return true;
+    }
+
+    private static boolean placeCrystalRaw(Minecraft mc, BlockPos base) {
         if (!select(mc, Items.END_CRYSTAL)) return false;
         Vec3 v = new Vec3(base.getX() + 0.5, base.getY() + 1.0, base.getZ() + 0.5);
         mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, new BlockHitResult(v, Direction.UP, base, false));
@@ -199,19 +228,43 @@ public class AutoTripleTap {
         return true;
     }
 
-    private static boolean hitCrystal(Minecraft mc, BlockPos base) {
-        List<EndCrystal> list = crystalsAt(mc, base);
-        if (list.isEmpty()) return false; // Crystal noch nicht beim Client angekommen
-        mc.gameMode.attack(mc.player, list.get(0));
+    /** Sprint-Hit mit der Faust, sobald in Reichweite, sprintend und die Kamera auf den Gegner zeigt. */
+    private static int sprintHit(Minecraft mc, boolean ready) {
+        if (mc.player.distanceTo(target) > 3.4) return 0; // weiterlaufen
+        if (!ready) return 0;
+        if (!mc.player.isSprinting() && jobTicks < 40) return 0;
+        selectFist(mc);
+        mc.gameMode.attack(mc.player, target);
         mc.player.swing(InteractionHand.MAIN_HAND);
-        return true;
+        holdRun = false; // Laufen beenden
+        return 1;
     }
 
-    /** Gegner in der Luft schlagen (Faust). */
-    private static int airHit(Minecraft mc) {
-        if (mc.player.distanceTo(target) > 3.6) return 0;
-        if (mc.player.getAttackStrengthScale(0.0F) < 0.9F && jobTicks < 8) return 0; // voller Schaden/Knockback
-        if (isAirborne() || jobTicks >= 12) {
+    private static int hitCrystal(Minecraft mc, BlockPos base, boolean ready) {
+        List<EndCrystal> list = crystalsAt(mc, base);
+        if (list.isEmpty()) {
+            // Noch kein Crystal da: nach ein paar Ticks erneut setzen (Server hat evtl. abgelehnt)
+            if (jobTicks >= 6 && jobTicks % 6 == 0) {
+                if (!validBase(mc, base)) placeObsidianRaw(mc, base);
+                else placeCrystalRaw(mc, base);
+            }
+            return 0;
+        }
+        EndCrystal c = list.get(0);
+        if (mc.player.getEyePosition().distanceTo(c.getBoundingBox().getCenter()) > 4.0) { chase = true; return 0; }
+        if (!ready) return 0;
+        mc.gameMode.attack(mc.player, c);
+        mc.player.swing(InteractionHand.MAIN_HAND);
+        return 1;
+    }
+
+    /** Gegner in der Luft schlagen (Faust), läuft hinterher falls nötig. */
+    private static int airHit(Minecraft mc, boolean ready) {
+        double d = mc.player.distanceTo(target);
+        if (d > 3.2) chase = true;
+        if (d > 3.6) return 0;
+        if (!ready) return 0;
+        if (isAirborne() || jobTicks >= 8) {
             selectFist(mc);
             mc.gameMode.attack(mc.player, target);
             mc.player.swing(InteractionHand.MAIN_HAND);
@@ -231,16 +284,65 @@ public class AutoTripleTap {
         Vec3 land = predictLanding(mc, target.position(), v);
         BlockPos q2 = pickCell(mc, land, prefs(dirV), q1);
 
-        if (q2 != null) {
+        if (q2 != null) { // Obsidian in Flugrichtung, beide Crystals setzen, dann beide schlagen
             pending = List.of(
-                    new Job(K.PLACE_OBI, q2), new Job(K.PLACE_CRYSTAL, q2), new Job(K.HIT_CRYSTAL, q2),
-                    new Job(K.PLACE_CRYSTAL, q1), new Job(K.HIT_CRYSTAL, q1));
-        } else { // kein Platz in Flugrichtung -> beide Crystals auf den ersten Block
+                    new Job(K.PLACE_OBI, q2), new Job(K.PLACE_CRYSTAL, q2), new Job(K.PLACE_CRYSTAL, q1),
+                    new Job(K.HIT_CRYSTAL, q2), new Job(K.HIT_CRYSTAL, q1));
+        } else {          // kein Platz in Flugrichtung -> beide Crystals nacheinander auf den ersten Block
             pending = List.of(
                     new Job(K.PLACE_CRYSTAL, q1), new Job(K.HIT_CRYSTAL, q1),
                     new Job(K.PLACE_CRYSTAL, q1), new Job(K.HIT_CRYSTAL, q1));
         }
         return 1;
+    }
+
+    // ------------------------------------------------------------ Zielen
+
+    private static Vec3 aimPoint(Minecraft mc, Job j) {
+        switch (j.kind()) {
+            case APPROACH:
+            case SPRINT_HIT:
+            case AIR_HIT:
+                return target.getBoundingBox().getCenter();
+            case PLACE_OBI: {
+                BlockPos f = j.pos().below();
+                return new Vec3(f.getX() + 0.5, f.getY() + 1.0, f.getZ() + 0.5);
+            }
+            case PLACE_CRYSTAL:
+                return new Vec3(j.pos().getX() + 0.5, j.pos().getY() + 1.0, j.pos().getZ() + 0.5);
+            case HIT_CRYSTAL: {
+                List<EndCrystal> list = crystalsAt(mc, j.pos());
+                if (!list.isEmpty()) return list.get(0).getBoundingBox().getCenter();
+                return new Vec3(j.pos().getX() + 0.5, j.pos().getY() + 2.0, j.pos().getZ() + 0.5);
+            }
+            default:
+                return null;
+        }
+    }
+
+    private static float[] rotationTo(Minecraft mc, Vec3 p) {
+        Vec3 eye = mc.player.getEyePosition();
+        double dx = p.x - eye.x, dy = p.y - eye.y, dz = p.z - eye.z;
+        float yaw = (float) (Math.atan2(dz, dx) * 180.0 / Math.PI) - 90.0F;
+        float pitch = (float) -(Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)) * 180.0 / Math.PI);
+        return new float[]{yaw, Mth.clamp(pitch, -90.0F, 90.0F)};
+    }
+
+    private static void setAim(Minecraft mc, Vec3 p) {
+        float[] r = rotationTo(mc, p);
+        mc.player.setYRot(r[0]);
+        mc.player.setXRot(r[1]);
+        lastAimTick = totalTicks;
+    }
+
+    /** true, wenn die Kamera schon in einem früheren Tick richtig ausgerichtet wurde (Server kennt die Blickrichtung). */
+    private static boolean aimAndReady(Minecraft mc, Vec3 p) {
+        float[] r = rotationTo(mc, p);
+        boolean ready = lastAimTick >= 0 && lastAimTick < totalTicks
+                && Math.abs(Mth.wrapDegrees(r[0] - mc.player.getYRot())) < 15.0F
+                && Math.abs(r[1] - mc.player.getXRot()) < 15.0F;
+        setAim(mc, p);
+        return ready;
     }
 
     // ------------------------------------------------------------ Berechnung
@@ -250,14 +352,13 @@ public class AutoTripleTap {
         return Math.abs(history.get(history.size() - 1).y - history.get(history.size() - 2).y) > 0.05;
     }
 
-    /** Durchschnittsgeschwindigkeit der letzten 2 Ticks (Blöcke/Tick). */
     private static Vec3 velocity() {
         int n = history.size();
         if (n < 3) return Vec3.ZERO;
         return history.get(n - 1).subtract(history.get(n - 3)).scale(0.5);
     }
 
-    /** Einfache Flugsimulation: Schwerkraft 0.08, Luftwiderstand 0.98 (vertikal) / 0.91 (horizontal). */
+    /** Flugsimulation: Schwerkraft 0.08, Luftwiderstand 0.98 (vertikal) / 0.91 (horizontal). */
     private static Vec3 predictLanding(Minecraft mc, Vec3 start, Vec3 v) {
         Vec3 sim = start;
         double vx = v.x, vy = v.y, vz = v.z;
@@ -277,19 +378,27 @@ public class AutoTripleTap {
         return new Direction[]{d, d.getClockWise(), d.getCounterClockWise(), d.getOpposite()};
     }
 
-    /** Sucht eine freie Zelle (Obsidian-Position) neben dem Punkt 'around', die in Reichweite liegt. */
+    /**
+     * Freie Zelle (Obsidian-Position) neben 'around'. Die ganze Spalte (Obsidian + 2 Blöcke Crystal-Platz)
+     * muss frei von Entities sein, sonst lehnt der Server das Crystal ab. Crystal muss auch schlagbar sein.
+     */
     private static BlockPos pickCell(Minecraft mc, Vec3 around, Direction[] order, BlockPos avoid) {
         BlockPos center = BlockPos.containing(around.x, around.y, around.z);
-        for (Direction d : order) {
-            BlockPos cell = center.relative(d);
-            BlockPos floor = findFloor(mc, cell.below());
-            if (floor == null) continue;
-            BlockPos q = floor.above();
-            if (avoid != null && q.equals(avoid)) continue;
-            if (!mc.level.isEmptyBlock(q) || !mc.level.isEmptyBlock(q.above()) || !mc.level.isEmptyBlock(q.above(2))) continue;
-            if (!mc.level.getEntities((Entity) null, new AABB(q)).isEmpty()) continue;
-            if (mc.player.getEyePosition().distanceTo(Vec3.atCenterOf(q)) > 4.4) continue;
-            return q;
+        Vec3 eye = mc.player.getEyePosition();
+        for (int dist = 1; dist <= 2; dist++) {
+            for (Direction d : order) {
+                BlockPos cell = center.relative(d, dist);
+                BlockPos floor = findFloor(mc, cell.below());
+                if (floor == null) continue;
+                BlockPos q = floor.above();
+                if (avoid != null && q.equals(avoid)) continue;
+                if (!mc.level.isEmptyBlock(q) || !mc.level.isEmptyBlock(q.above()) || !mc.level.isEmptyBlock(q.above(2))) continue;
+                AABB column = new AABB(q.getX(), q.getY(), q.getZ(), q.getX() + 1.0, q.getY() + 3.0, q.getZ() + 1.0);
+                if (!mc.level.getEntities((Entity) null, column).isEmpty()) continue;
+                if (eye.distanceTo(Vec3.atCenterOf(q)) > 4.2) continue;
+                if (eye.distanceTo(new Vec3(q.getX() + 0.5, q.getY() + 2.0, q.getZ() + 0.5)) > 4.2) continue;
+                return q;
+            }
         }
         return null;
     }
@@ -360,55 +469,6 @@ public class AutoTripleTap {
             if (sprintHeld) mc.options.keySprint.setDown(false);
         }
         forwardHeld = false; sprintHeld = false;
-    }
-
-    // ------------------------------------------------------------ Zielen
-
-    /** Wohin muss die Kamera schauen, damit der Schritt wirkt? null = Schritt braucht kein Zielen. */
-    private static Vec3 aimPoint(Minecraft mc, Job j) {
-        switch (j.kind()) {
-            case SPRINT_HIT:
-            case AIR_HIT:
-                return target.getBoundingBox().getCenter();
-            case PLACE_OBI: {
-                BlockPos f = j.pos().below();
-                return new Vec3(f.getX() + 0.5, f.getY() + 1.0, f.getZ() + 0.5);
-            }
-            case PLACE_CRYSTAL:
-                return new Vec3(j.pos().getX() + 0.5, j.pos().getY() + 1.0, j.pos().getZ() + 0.5);
-            case HIT_CRYSTAL: {
-                List<EndCrystal> list = crystalsAt(mc, j.pos());
-                if (!list.isEmpty()) return list.get(0).getBoundingBox().getCenter();
-                return new Vec3(j.pos().getX() + 0.5, j.pos().getY() + 2.0, j.pos().getZ() + 0.5);
-            }
-            default:
-                return null;
-        }
-    }
-
-    private static float[] rotationTo(Minecraft mc, Vec3 p) {
-        Vec3 eye = mc.player.getEyePosition();
-        double dx = p.x - eye.x, dy = p.y - eye.y, dz = p.z - eye.z;
-        float yaw = (float) (Math.atan2(dz, dx) * 180.0 / Math.PI) - 90.0F;
-        float pitch = (float) -(Math.atan2(dy, Math.sqrt(dx * dx + dz * dz)) * 180.0 / Math.PI);
-        return new float[]{yaw, Mth.clamp(pitch, -90.0F, 90.0F)};
-    }
-
-    private static void setAim(Minecraft mc, Vec3 p) {
-        float[] r = rotationTo(mc, p);
-        mc.player.setYRot(r[0]);
-        mc.player.setXRot(r[1]);
-        lastAimTick = totalTicks;
-    }
-
-    /** true, wenn die Kamera schon in einem früheren Tick richtig ausgerichtet wurde (Server kennt die Blickrichtung). */
-    private static boolean aimAndReady(Minecraft mc, Vec3 p) {
-        float[] r = rotationTo(mc, p);
-        boolean ready = lastAimTick >= 0 && lastAimTick < totalTicks
-                && Math.abs(Mth.wrapDegrees(r[0] - mc.player.getYRot())) < 15.0F
-                && Math.abs(r[1] - mc.player.getXRot()) < 15.0F;
-        setAim(mc, p);
-        return ready;
     }
 
     private static void say(Minecraft mc, String msg) {
