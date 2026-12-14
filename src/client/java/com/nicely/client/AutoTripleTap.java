@@ -20,7 +20,9 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Triple Tap mit geteilter Arbeit: DU machst den ersten Schlag (Sprint-Hit), die Mod macht den Rest inkl. Luft-Hit.
@@ -61,7 +63,9 @@ public class AutoTripleTap {
     private static String failMsg = null;
     private static int wait, jobTicks, totalTicks, lastAimTick = -1;
     /** Nach einem Schaden ist der Gegner ~10 Ticks fast unverwundbar -> Crystals brauchen Mindestabstand, sonst poppt kein Totem. */
-    private static final int CRYSTAL_GAP = 11;
+    private static final int CRYSTAL_GAP = 0; // der Luft-Hit dazwischen beendet den Damage-Tick, kein extra Warten nötig
+    /** IDs schon geschlagener Crystals: so wird das alte (noch sichtbare) Crystal nicht nochmal 'geschlagen' und das nächste kann sofort gesetzt werden. */
+    private static final Set<Integer> hitIds = new HashSet<>();
     private static int lastDetonation = -999;
 
     public static boolean isRunning() { return running; }
@@ -82,7 +86,7 @@ public class AutoTripleTap {
 
     private static void startRun(Minecraft mc, Player t) {
         target = t;
-        queue.clear(); history.clear(); pending = null; q1 = null; q2 = null; failMsg = null; lastDetonation = -999;
+        queue.clear(); history.clear(); pending = null; q1 = null; q2 = null; failMsg = null; lastDetonation = -999; hitIds.clear();
         queue.add(new Job(K.PLAN_FIRST, null));
         wait = 0; jobTicks = 0; totalTicks = 0; lastAimTick = -1;
         holdRun = false; chase = false;
@@ -268,7 +272,7 @@ public class AutoTripleTap {
 
     private static boolean placeCrystal(Minecraft mc, BlockPos base, boolean ready) {
         if (!ready) return false;
-        if (!crystalsAt(mc, base).isEmpty()) return false; // altes Crystal noch da
+        if (!freshCrystalsAt(mc, base).isEmpty()) return false; // dort steht schon ein (neues) Crystal
         if (!validBase(mc, base) || !mc.level.isEmptyBlock(base.above())) return false;
         return placeCrystalRaw(mc, base);
     }
@@ -303,10 +307,10 @@ public class AutoTripleTap {
     }
 
     private static int hitCrystal(Minecraft mc, BlockPos base, boolean ready) {
-        List<EndCrystal> list = crystalsAt(mc, base);
+        List<EndCrystal> list = freshCrystalsAt(mc, base);
         if (list.isEmpty()) {
-            // Noch kein Crystal da: nach ein paar Ticks erneut setzen (Server hat evtl. abgelehnt)
-            if (jobTicks >= 6 && jobTicks % 6 == 0) {
+            // Noch kein neues Crystal da: nach einiger Zeit erneut setzen (Server hat evtl. abgelehnt)
+            if (jobTicks >= 8 && jobTicks % 8 == 0) {
                 if (!validBase(mc, base)) placeObsidianRaw(mc, base);
                 else placeCrystalRaw(mc, base);
             }
@@ -318,6 +322,7 @@ public class AutoTripleTap {
         if (totalTicks - lastDetonation < CRYSTAL_GAP) return 0; // warten, damit das nächste Totem wirklich poppt
         mc.gameMode.attack(mc.player, c);
         mc.player.swing(InteractionHand.MAIN_HAND);
+        hitIds.add(c.getId());
         lastDetonation = totalTicks;
         return 1;
     }
@@ -388,7 +393,7 @@ public class AutoTripleTap {
             case PLACE_CRYSTAL:
                 return new Vec3(cell(j).getX() + 0.5, cell(j).getY() + 1.0, cell(j).getZ() + 0.5);
             case HIT_CRYSTAL: {
-                List<EndCrystal> list = crystalsAt(mc, cell(j));
+                List<EndCrystal> list = freshCrystalsAt(mc, cell(j));
                 if (!list.isEmpty()) return list.get(0).getBoundingBox().getCenter();
                 return new Vec3(cell(j).getX() + 0.5, cell(j).getY() + 2.0, cell(j).getZ() + 0.5);
             }
@@ -511,6 +516,13 @@ public class AutoTripleTap {
             if (d < bestD) { bestD = d; best = p; }
         }
         return best;
+    }
+
+    /** Crystals an dieser Stelle, die wir noch nicht geschlagen haben. */
+    private static List<EndCrystal> freshCrystalsAt(Minecraft mc, BlockPos base) {
+        List<EndCrystal> out = new ArrayList<>(crystalsAt(mc, base));
+        out.removeIf(e -> hitIds.contains(e.getId()));
+        return out;
     }
 
     private static List<EndCrystal> crystalsAt(Minecraft mc, BlockPos base) {
