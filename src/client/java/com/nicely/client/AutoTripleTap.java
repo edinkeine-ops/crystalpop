@@ -329,17 +329,16 @@ public class AutoTripleTap {
 
     /** Gegner in der Luft schlagen (Faust), läuft hinterher falls nötig. */
     private static int airHit(Minecraft mc, boolean ready) {
-        double d = mc.player.distanceTo(target);
-        if (d > 3.2) chase = true;
-        if (d > 3.6) return 0;
-        if (!ready) return 0;
-        if (isAirborne() || jobTicks >= 8) {
-            selectFist(mc);
-            mc.gameMode.attack(mc.player, target);
-            mc.player.swing(InteractionHand.MAIN_HAND);
-            return 1;
-        }
-        return 0;
+        // Sofort schlagen, sobald erreichbar - nicht auf "in der Luft" oder perfekte Ausrichtung warten
+        // (der Gegner fliegt schnell, die Kamera hinkt sonst immer einen Tick hinterher).
+        if (jobTicks >= 14) return 1; // nicht erreichbar -> trotzdem mit den letzten Crystals weitermachen
+        double d = mc.player.getEyePosition().distanceTo(target.getBoundingBox().getCenter());
+        if (d > 3.0) chase = true;    // hinterherlaufen
+        if (d > 4.8) return 0;
+        selectFist(mc);
+        mc.gameMode.attack(mc.player, target);
+        mc.player.swing(InteractionHand.MAIN_HAND);
+        return 1;
     }
 
     /** Wartet auf DEINEN Luft-Hit (Kamera zeigt dabei auf den Gegner). Nach 2 s geht es auch ohne weiter. */
@@ -383,9 +382,10 @@ public class AutoTripleTap {
         switch (j.kind()) {
             case APPROACH:
             case SPRINT_HIT:
-            case AIR_HIT:
             case WAIT_USER_HIT:
                 return target.getBoundingBox().getCenter();
+            case AIR_HIT: // etwas vorhalten, der Gegner fliegt
+                return target.getBoundingBox().getCenter().add(velocity().scale(1.5));
             case PLACE_OBI: {
                 BlockPos f = cell(j).below();
                 return new Vec3(f.getX() + 0.5, f.getY() + 1.0, f.getZ() + 0.5);
