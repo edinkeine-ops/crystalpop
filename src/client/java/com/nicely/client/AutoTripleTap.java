@@ -67,6 +67,7 @@ public class AutoTripleTap {
     /** IDs schon geschlagener Crystals: so wird das alte (noch sichtbare) Crystal nicht nochmal 'geschlagen' und das nächste kann sofort gesetzt werden. */
     private static final Set<Integer> hitIds = new HashSet<>();
     private static int lastDetonation = -999;
+    private static boolean forceReady = false; // nächster Schritt darf im selben Tick folgen (Setzen direkt nach Setzen/Schlagen)
 
     public static boolean isRunning() { return running; }
 
@@ -86,7 +87,7 @@ public class AutoTripleTap {
 
     private static void startRun(Minecraft mc, Player t) {
         target = t;
-        queue.clear(); history.clear(); pending = null; q1 = null; q2 = null; failMsg = null; lastDetonation = -999; hitIds.clear();
+        queue.clear(); history.clear(); pending = null; q1 = null; q2 = null; failMsg = null; lastDetonation = -999; hitIds.clear(); forceReady = false;
         queue.add(new Job(K.PLAN_FIRST, null));
         wait = 0; jobTicks = 0; totalTicks = 0; lastAimTick = -1;
         holdRun = false; chase = false;
@@ -152,7 +153,8 @@ public class AutoTripleTap {
             if (wait > 0) { wait--; Vec3 pre = aimPoint(mc, j); if (pre != null) setAim(mc, pre); return; }
 
             Vec3 ap = aimPoint(mc, j);
-            boolean ready = (ap == null) || aimAndReady(mc, ap);
+            boolean ready = (ap == null) || forceReady || aimAndReady(mc, ap);
+            forceReady = false;
 
             int r = run(mc, j, ready);
             if (r < 0) { stop(mc, failMsg != null ? failMsg : "Abgebrochen bei Schritt " + j.kind()); return; }
@@ -173,6 +175,12 @@ public class AutoTripleTap {
             if (nxt != null) { Vec3 np = aimPoint(mc, nxt); if (np != null) setAim(mc, np); } // schon vordrehen
 
             boolean planningStep = (ap == null) || j.kind() == K.APPROACH;
+            // Obsidian -> Crystal und Crystal-Schlag -> nächstes Crystal auf DEMSELBEN Block: im selben Tick (schneller).
+            // Der Server verarbeitet die Pakete der Reihe nach, das neue Crystal wird also gleich nach der Explosion gesetzt.
+            boolean sameCellChain = nxt != null && nxt.kind() == K.PLACE_CRYSTAL && wait == 0
+                    && (j.kind() == K.PLACE_OBI || j.kind() == K.HIT_CRYSTAL)
+                    && cell(nxt) != null && cell(nxt).equals(cell(j));
+            if (sameCellChain) { forceReady = true; continue; }
             if (!planningStep) return; // Aktion war's -> nächster Tick
         }
     }
@@ -329,16 +337,23 @@ public class AutoTripleTap {
 
     /** Gegner in der Luft schlagen (Faust), läuft hinterher falls nötig. */
     private static int airHit(Minecraft mc, boolean ready) {
-        // Sofort schlagen, sobald erreichbar - nicht auf "in der Luft" oder perfekte Ausrichtung warten
-        // (der Gegner fliegt schnell, die Kamera hinkt sonst immer einen Tick hinterher).
-        if (jobTicks >= 14) return 1; // nicht erreichbar -> trotzdem mit den letzten Crystals weitermachen
+        if (jobTicks >= 16) return 1; // nicht erreichbar / nie in der Luft -> mit den letzten Crystals weitermachen
         double d = mc.player.getEyePosition().distanceTo(target.getBoundingBox().getCenter());
         if (d > 3.0) chase = true;    // hinterherlaufen
         if (d > 4.8) return 0;
+        if (heightAboveGround(mc, target) <= 0.35) return 0; // nur schlagen, wenn er WIRKLICH in der Luft ist
         selectFist(mc);
         mc.gameMode.attack(mc.player, target);
         mc.player.swing(InteractionHand.MAIN_HAND);
         return 1;
+    }
+
+    /** Höhe der Füße über dem Boden darunter (Blöcke). */
+    private static double heightAboveGround(Minecraft mc, Player p) {
+        BlockPos feet = BlockPos.containing(p.getX(), p.getY(), p.getZ());
+        BlockPos floor = findFloor(mc, feet.below());
+        if (floor == null) return 99.0; // kein Boden in Sicht -> in der Luft
+        return p.getY() - (floor.getY() + 1.0);
     }
 
     /** Wartet auf DEINEN Luft-Hit (Kamera zeigt dabei auf den Gegner). Nach 2 s geht es auch ohne weiter. */
@@ -467,6 +482,9 @@ public class AutoTripleTap {
     private static BlockPos pickCell(Minecraft mc, Vec3 around, Direction[] order, BlockPos avoid) {
         BlockPos center = BlockPos.containing(around.x, around.y, around.z);
         Vec3 eye = mc.player.getEyePosition();
+        Vec3 fwd = new Vec3(target.getX() - mc.player.getX(), 0, target.getZ() - mc.player.getZ()); // Richtung zum Gegner = "vorne"
+        boolean hasFwd = fwd.lengthSqr() > 1.0E-4;
+        if (hasFwd) fwd = fwd.normalize();
         for (int dist = 1; dist <= 2; dist++) {
             for (Direction d : order) {
                 BlockPos cell = center.relative(d, dist);
@@ -478,6 +496,10 @@ public class AutoTripleTap {
                 AABB column = new AABB(q.getX(), q.getY(), q.getZ(), q.getX() + 1.0, q.getY() + 3.0, q.getZ() + 1.0);
                 if (!mc.level.getEntities((Entity) null, column).isEmpty()) continue;
                 if (!cellFree(mc, q)) continue; // inkl. Sicherheitsabstand zu dir
+                if (hasFwd) { // nie hinter oder neben dir
+                    double ahead = (q.getX() + 0.5 - mc.player.getX()) * fwd.x + (q.getZ() + 0.5 - mc.player.getZ()) * fwd.z;
+                    if (ahead < 0.5) continue;
+                }
                 if (eye.distanceTo(Vec3.atCenterOf(q)) > 4.2) continue;
                 if (eye.distanceTo(new Vec3(q.getX() + 0.5, q.getY() + 2.0, q.getZ() + 0.5)) > 4.2) continue;
                 return q;
