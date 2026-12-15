@@ -337,11 +337,24 @@ public class AutoTripleTap {
 
     /** Gegner in der Luft schlagen (Faust), läuft hinterher falls nötig. */
     private static int airHit(Minecraft mc, boolean ready) {
-        if (jobTicks >= 16) return 1; // nicht erreichbar / nie in der Luft -> mit den letzten Crystals weitermachen
-        double d = mc.player.getEyePosition().distanceTo(target.getBoundingBox().getCenter());
-        if (d > 3.0) chase = true;    // hinterherlaufen
-        if (d > 4.8) return 0;
-        if (heightAboveGround(mc, target) <= 0.35) return 0; // nur schlagen, wenn er WIRKLICH in der Luft ist
+        // Etwas länger auf den Knockback warten, statt den Luft-Hit zu früh zu überspringen.
+        if (jobTicks >= 24) return 1;
+
+        Vec3 targetCenter = target.getBoundingBox().getCenter();
+        double d = mc.player.getEyePosition().distanceTo(targetCenter);
+
+        // Die normale Nahkampfreichweite einhalten. Bei größerer Distanz weiterlaufen.
+        if (d > 3.0) {
+            chase = true;
+            return 0;
+        }
+
+        // Die Höhenprüfung allein kann bei kleinen Höhen-/Blockkantenunterschieden
+        // den Luft-Hit verpassen. Die vertikale Bewegung erkennt den Knockback früher.
+        boolean airborne = heightAboveGround(mc, target) > 0.25
+                || target.getDeltaMovement().y > 0.08;
+        if (!airborne || !ready) return 0;
+
         selectFist(mc);
         mc.gameMode.attack(mc.player, target);
         mc.player.swing(InteractionHand.MAIN_HAND);
@@ -399,8 +412,8 @@ public class AutoTripleTap {
             case SPRINT_HIT:
             case WAIT_USER_HIT:
                 return target.getBoundingBox().getCenter();
-            case AIR_HIT: // etwas vorhalten, der Gegner fliegt
-                return target.getBoundingBox().getCenter().add(velocity().scale(1.5));
+            case AIR_HIT: // direkt auf die aktuelle Hitbox zielen
+                return target.getBoundingBox().getCenter();
             case PLACE_OBI: {
                 BlockPos f = cell(j).below();
                 return new Vec3(f.getX() + 0.5, f.getY() + 1.0, f.getZ() + 0.5);
