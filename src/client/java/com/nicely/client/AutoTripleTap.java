@@ -338,7 +338,7 @@ public class AutoTripleTap {
     /** Gegner in der Luft schlagen (Faust), läuft hinterher falls nötig. */
     private static int airHit(Minecraft mc, boolean ready) {
         // Etwas länger auf den Knockback warten, statt den Luft-Hit zu früh zu überspringen.
-        if (jobTicks >= 24) return 1;
+        if (jobTicks >= 60) return 1;
 
         Vec3 targetCenter = target.getBoundingBox().getCenter();
         double d = mc.player.getEyePosition().distanceTo(targetCenter);
