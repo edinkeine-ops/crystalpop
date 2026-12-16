@@ -14,7 +14,7 @@ public class Config {
     public static boolean autoHit = false;       // Crystal automatisch schlagen
     public static boolean tripleEnabled = false; // Auto-Triple-Tap-Taste aktiv
     public static int hitDelay = 0;              // Ticks zwischen Setzen und Schlagen (0-4)
-    public static int crystalGap = 0;            // Mindestabstand zwischen zwei Crystal-Explosionen in Ticks (0-14)
+    public static int crystalGap = 6;            // Mindestabstand zwischen zwei Crystal-Explosionen in Ticks (0-14)
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static Path file() {
@@ -24,7 +24,7 @@ public class Config {
     private static class Data {
         boolean popDisplay = true, popInChat = false, autoHit = false, tripleEnabled = false;
         int hitDelay = 0;
-        int crystalGap = 0;
+        int crystalGap = 6;
     }
 
     public static void load() {

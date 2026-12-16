@@ -69,7 +69,7 @@ public class AutoTripleTap {
     private static int lastDetonation = -999;
     private static final boolean DEBUG = true; // schreibt Schritte in den Chat (zum Fehler finden)
     private static float serverYaw, serverPitch;  // Blickrichtung, die der Server gerade kennt (vor dem Neu-Ausrichten)
-    private static boolean airborneSeen = false, landedLogged = false;
+    private static int airAttackTick = -1, airAttempts = 0, lastHT = 0; // Luft-Hit: Versuche + Treffer-Bestätigung
     private static boolean forceReady = false; // nächster Schritt darf im selben Tick folgen (Setzen direkt nach Setzen/Schlagen)
 
     public static boolean isRunning() { return running; }
@@ -90,7 +90,7 @@ public class AutoTripleTap {
 
     private static void startRun(Minecraft mc, Player t) {
         target = t;
-        queue.clear(); history.clear(); pending = null; q1 = null; q2 = null; failMsg = null; lastDetonation = -999; hitIds.clear(); forceReady = false; airborneSeen = false; landedLogged = false;
+        queue.clear(); history.clear(); pending = null; q1 = null; q2 = null; failMsg = null; lastDetonation = -999; hitIds.clear(); forceReady = false;
         queue.add(new Job(K.PLAN_FIRST, null));
         wait = 0; jobTicks = 0; totalTicks = 0; lastAimTick = -1;
         holdRun = false; chase = false;
@@ -148,9 +148,6 @@ public class AutoTripleTap {
 
         history.add(target.position());
         if (history.size() > 8) history.remove(0);
-        boolean airNow = heightAboveGround(mc, target) > 0.35;
-        if (airNow) airborneSeen = true;
-        else if (airborneSeen && !landedLogged) { landedLogged = true; dbg(mc, "Gegner ist gelandet (Tick " + totalTicks + ")"); }
 
         for (int guard = 0; guard < 4; guard++) {
             Job j = queue.peek();
@@ -184,7 +181,8 @@ public class AutoTripleTap {
             // Obsidian -> Crystal und Crystal-Schlag -> nächstes Crystal auf DEMSELBEN Block: im selben Tick (schneller).
             // Der Server verarbeitet die Pakete der Reihe nach, das neue Crystal wird also gleich nach der Explosion gesetzt.
             boolean sameCellChain = nxt != null && nxt.kind() == K.PLACE_CRYSTAL && wait == 0
-                    && ((j.kind() == K.PLACE_OBI && cell(nxt) != null && cell(nxt).equals(cell(j))) || j.kind() == K.HIT_CRYSTAL);
+                    && (j.kind() == K.PLACE_OBI || j.kind() == K.HIT_CRYSTAL)
+                    && cell(nxt) != null && cell(nxt).equals(cell(j));
             if (sameCellChain) { forceReady = true; continue; }
             if (!planningStep) return; // Aktion war's -> nächster Tick
         }
@@ -250,32 +248,9 @@ public class AutoTripleTap {
             return jobTicks >= 8 ? -1 : 0; // ein paar Ticks erneut versuchen (Gegner bewegt sich)
         }
         dbg(mc, "Obsidian 1 bei " + q1.getX() + "," + q1.getY() + "," + q1.getZ() + "  Abstand zum Gegner " + f(mc.player.distanceTo(target)));
-        // Zweites Obsidian gleich jetzt planen: in Richtung, in die dein Schlag den Gegner schickt (von dir weg)
-        Vec3 fv = new Vec3(target.getX() - mc.player.getX(), 0, target.getZ() - mc.player.getZ());
-        fv = fv.lengthSqr() > 1.0E-4 ? fv.normalize() : new Vec3(1, 0, 0);
-        Direction fwdDir = nearestHorizontal(fv.x, fv.z);
-        q2Land = target.position().add(fv.x * 1.5, 0, fv.z * 1.5);
-        q2Dir = fwdDir;
-        q2 = pickCell(mc, q2Land, prefs(fwdDir), q1);
-        if (q2 == null) q2 = pickCell(mc, target.position(), prefs(fwdDir), q1);
-        if (q2 == null) q2 = pickCell(mc, Vec3.atCenterOf(q1), prefs(fwdDir), q1);
-        dbg(mc, "Obsidian 2: " + (q2 == null ? "keins (alles auf Obsidian 1)" : q2.getX() + "," + q2.getY() + "," + q2.getZ()));
-
-        if (q2 != null) {
-            // Alles so früh wie möglich: Obsidian 2 beim Warten auf Crystal 1, Crystal 2 sofort nach Explosion 1,
-            // dann Luft-Hit, dann Crystal 2 schlagen, Crystal 3 sofort nachsetzen und schlagen.
-            pending = List.of(
-                    new Job(K.PLACE_OBI, Q1_MARK), new Job(K.PLACE_CRYSTAL, Q1_MARK),
-                    new Job(K.PLACE_OBI, Q2_MARK), new Job(K.HIT_CRYSTAL, Q1_MARK),
-                    new Job(K.PLACE_CRYSTAL, Q2_MARK), new Job(K.AIR_HIT, null),
-                    new Job(K.HIT_CRYSTAL, Q2_MARK), new Job(K.PLACE_CRYSTAL, Q2_MARK), new Job(K.HIT_CRYSTAL, Q2_MARK));
-        } else {
-            pending = List.of(
-                    new Job(K.PLACE_OBI, Q1_MARK), new Job(K.PLACE_CRYSTAL, Q1_MARK), new Job(K.HIT_CRYSTAL, Q1_MARK),
-                    new Job(K.AIR_HIT, null),
-                    new Job(K.PLACE_CRYSTAL, Q1_MARK), new Job(K.HIT_CRYSTAL, Q1_MARK),
-                    new Job(K.PLACE_CRYSTAL, Q1_MARK), new Job(K.HIT_CRYSTAL, Q1_MARK));
-        }
+        pending = List.of(
+                new Job(K.PLACE_OBI, Q1_MARK), new Job(K.PLACE_CRYSTAL, Q1_MARK), new Job(K.HIT_CRYSTAL, Q1_MARK),
+                new Job(K.AIR_HIT, null), new Job(K.PLAN_SECOND, null));
         return 1;
     }
 
@@ -366,30 +341,45 @@ public class AutoTripleTap {
     }
 
     /** Gegner in der Luft schlagen (Faust), läuft hinterher falls nötig. */
+    /**
+     * Luft-Hit mit Treffer-Kontrolle: Schlägt sobald der Gegner in der Luft und in Reichweite ist. Kommt der Schlag nicht an
+     * (z.B. weil der Gegner direkt nach einer Explosion noch kurz unverwundbar ist), wird alle 4 Ticks nachgeschlagen,
+     * bis der Treffer bestätigt ist. Danach geht es sofort mit den Crystals weiter. Kein Hinterherlaufen.
+     */
     private static int airHit(Minecraft mc, boolean ready) {
+        if (jobTicks == 0) { airAttackTick = -1; airAttempts = 0; lastHT = target.hurtTime; }
+
         Vec3 eye = mc.player.getEyePosition();
         AABB box = target.getBoundingBox();
-        double d = Math.sqrt(box.distanceToSqr(eye));        // Abstand Auge -> Hitbox (so prüft es der Server)
+        double d = Math.sqrt(box.distanceToSqr(eye));
         double h = heightAboveGround(mc, target);
+        boolean air = h > 0.35;
 
-        if (jobTicks >= 10) {
-            dbg(mc, "Luft-Hit uebersprungen: Abstand " + f(d) + ", Hoehe " + f(h));
-            say(mc, "Luft-Hit nicht moeglich (zu weit weg oder nicht in der Luft)");
-            return 1; // weiter mit den letzten Crystals
+        // Treffer bestätigt? (hurtTime springt hoch, sobald der Gegner Schaden bekommt)
+        if (airAttackTick >= 0 && totalTicks > airAttackTick && target.hurtTime > lastHT) {
+            dbg(mc, "Luft-Hit angekommen (Versuch " + airAttempts + ", Tick " + totalTicks + ")");
+            return 1;
         }
-        if (d > 3.1) return 0;            // normale Schlag-Reichweite, kein Hinterherlaufen
-        if (h <= 0.35) return 0;          // nur schlagen, wenn er WIRKLICH in der Luft ist
+        lastHT = target.hurtTime;
 
-        // Die Blickrichtung, die der Server kennt, muss die Hitbox des Gegners treffen (sonst wird der Schlag evtl. ignoriert)
-        double yr = Math.toRadians(serverYaw), pr = Math.toRadians(serverPitch);
-        Vec3 look = new Vec3(-Math.sin(yr) * Math.cos(pr), -Math.sin(pr), Math.cos(yr) * Math.cos(pr));
-        if (box.inflate(0.15).clip(eye, eye.add(look.scale(3.4))).isEmpty()) return 0;
+        // Aufgeben, wenn er gelandet ist oder es zu lange dauert -> mit den Crystals weitermachen
+        if ((airAttempts > 0 && !air) || jobTicks >= 24 || (airAttempts == 0 && jobTicks >= 14)) {
+            dbg(mc, "Luft-Hit nicht angekommen: Versuche " + airAttempts + ", Abstand " + f(d) + ", Hoehe " + f(h));
+            say(mc, "Luft-Hit nicht angekommen");
+            return 1;
+        }
+
+        if (!air) return 0;                                              // warten, bis er in der Luft ist
+        if (d > 5.0) return 0;                                           // außer Reichweite (kein Hinterherlaufen)
+        if (airAttackTick >= 0 && totalTicks - airAttackTick < 4) return 0; // kurz auf Bestätigung warten
 
         selectFist(mc);
         mc.gameMode.attack(mc.player, target);
         mc.player.swing(InteractionHand.MAIN_HAND);
-        dbg(mc, "Luft-Hit! Abstand " + f(d) + ", Hoehe " + f(h));
-        return 1;
+        airAttackTick = totalTicks;
+        airAttempts++;
+        dbg(mc, "Luft-Hit Versuch " + airAttempts + ": Abstand " + f(d) + ", Hoehe " + f(h) + " (Tick " + totalTicks + ")");
+        return 0; // Job läuft weiter, bis der Treffer bestätigt ist
     }
 
     /** Höhe der Füße über dem Boden darunter (Blöcke). */
